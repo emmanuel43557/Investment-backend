@@ -1,0 +1,15 @@
+version: "3"
+
+tasks:
+  build:
+    cmds:
+      - go build -o bin/main cmd/main.go
+    sources:
+      - cmd/main.go
+    generates:
+      - bin/main
+
+  run:
+  desc: run the cmd application
+  cmds:
+    - go run ./cmd
