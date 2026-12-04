@@ -3,67 +3,98 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/emmanuel43557/Investment-backend/internal/action"
+	"github.com/emmanuel43557/Investment-backend/internal/config"
+	"github.com/emmanuel43557/Investment-backend/internal/database"
+	"github.com/emmanuel43557/Investment-backend/internal/handler"
+	"github.com/emmanuel43557/Investment-backend/internal/repository"
 	"github.com/emmanuel43557/Investment-backend/internal/server"
+	"github.com/emmanuel43557/Investment-backend/internal/service"
 )
 
 func main() {
-	fmt.Println("Hello, World!")
-
-	svr := server.NewServer(":8080")
-	// 1. Parent context listens for Ctrl+C (SIGINT) or Docker/OS stop (SIGTERM)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-
-	// Load real London timezone (handles GMT and BST automatically)
-	londonLoc, err := time.LoadLocation("Europe/London")
+	cfg, err := config.LoadConfig()
 	if err != nil {
-		log.Fatalf("Failed to load London location: %v", err)
+		log.Fatalf("failed to load config: %v", err)
 	}
-	
-	job := action.NewStorage()
 
+	if err := database.Migrate(context.Background(), cfg); err != nil {
+		log.Fatalf("failed to migrate database: %v", err)
+	}
+
+	svr, err := server.NewServer(
+		cfg,
+		time.Duration(cfg.Server.ReadTimeout)*time.Second,
+		time.Duration(cfg.Server.WriteTimeout)*time.Second,
+		time.Duration(cfg.Server.IdleTimeout)*time.Second,
+	)
+	if err != nil {
+		log.Fatalf("failed to create server: %v", err)
+	}
+
+	store := action.NewStore()
+	repos := repository.NewRepositories(svr)
+	services, err := service.NewServices(svr, repos, store)
+	if err != nil {
+		log.Fatalf("failed to create services: %v", err)
+	}
+	_ = handler.NewHandlers(svr, services)
+
+	worker := action.NewWorker(store, services.Investment, nil, 5)
+
+	// workerDone signals that the worker goroutine has fully exited.
+	workerDone := make(chan struct{})
+
+	// Shutdown order:
+	// 1. Signal received
+	// 2. Stop accepting HTTP requests
+	// 3. Stop worker and wait for it to exit
+	// 4. Final flush
+	// 5. Close DB pool (handled by server.Shutdown)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// Start worker.
+	workerCtx, cancelWorker := context.WithCancel(context.Background())
 	go func() {
-		defer stop()
-		now := time.Now().In(londonLoc)
-		log.Printf("Current London Time: %s", now.Format("15:04:05.000"))
-
-		// Calculate exact time until the next minute on the dot (including nanoseconds)
-		nextMinute := now.Truncate(time.Minute).Add(time.Minute)
-		waitDuration := time.Until(nextMinute) // I want the worker to start working at exactly a minute dot, a minute of any time not a minute from when server starts
-		log.Printf("Waiting %v to align with %s London time...", waitDuration.Round(time.Millisecond), nextMinute.Format("15:04:05"))
-		// Use select here too so Ctrl+C cancels immediately even during the initial wait, Safe crashing and shutdown
-		select {
-		case <-ctx.Done():
-			log.Println("Shutdown signal received before workers started.")
-			return
-		case <-time.After(waitDuration):
-			log.Printf("Aligned! Starting workers at %s", time.Now().In(londonLoc).Format("15:04:05"))
-			action.StartWorker(ctx,londonLoc,job)
-		}
-
+		defer close(workerDone)
+		worker.Run(workerCtx)
 	}()
 
-
+	// Start HTTP server.
 	go func() {
-	
 		if err := svr.Start(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatal("Failed to start server")
+			log.Fatalf("failed to start server: %v", err)
 		}
 	}()
 
+	// Wait for shutdown signal.
 	<-ctx.Done()
-	ctx, cancel := context.WithTimeout(context.Background(), 300 *time.Second)
+	log.Println("[Main] Shutdown signal received.")
 
-	if err := svr.Shutdown(ctx); err != nil {
-		log.Fatal("Failed to shutdown server")
+	// Step 1: stop accepting new HTTP requests.
+	httpCtx, httpCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer httpCancel()
+	if err := svr.Shutdown(httpCtx); err != nil {
+		log.Printf("[Main] HTTP shutdown error: %v", err)
 	}
-	stop()
-	cancel()
+
+	// Step 2: stop the worker and wait for the current tick to finish.
+	cancelWorker()
+	<-workerDone
+
+	// Step 3: final flush — no HTTP requests in flight, no tick in progress.
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer flushCancel()
+	worker.Flush(flushCtx)
+
+	log.Println("[Main] Shutdown complete.")
 }

@@ -6,21 +6,31 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/emmanuel43557/Investment-backend/internal/config"
+	"github.com/emmanuel43557/Investment-backend/internal/database"
 )
 
 type Server struct {
 	httpServer *http.Server
+	DB            *database.Database
 }
 
-func NewServer(addr string) *Server {
+func NewServer(cfg *config.Config, readTimeout , writeTimeout, idleTimeout time.Duration) (*Server, error) {
+
+	db, err := database.Connect(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize database: %w", err)
+	}
 	return &Server{
 		httpServer: &http.Server{
-		Addr: addr,
-		ReadTimeout:  time.Duration(300) * time.Second,
-		WriteTimeout: time.Duration(300) * time.Second,
-		IdleTimeout:  time.Duration(300) * time.Second,
+		Addr: ":" + cfg.Server.Port,
+		ReadTimeout:  readTimeout,
+		WriteTimeout: writeTimeout,
+		IdleTimeout:  idleTimeout,
 		},
-	}
+		DB: db,
+	}, nil
 }
 
 
