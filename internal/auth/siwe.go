@@ -22,18 +22,23 @@ func GenerateNonce() (string, error) {
 
 // SIWEMessage is the Sign-In With Ethereum message the client must sign.
 type SIWEMessage struct {
-	Domain  string
-	Address string
-	Nonce   string
+	Domain   string
+	Address  string
+	URI      string
+	ChainID  int
+	Nonce    string
 	IssuedAt time.Time
 }
 
 // Build returns the EIP-4361 plaintext the wallet signs.
 func (m SIWEMessage) Build() string {
 	return fmt.Sprintf(
-		"%s wants you to sign in with your Ethereum account:\n%s\n\nNonce: %s\nIssued At: %s",
+		"%s wants you to sign in with your Ethereum account:\n%s\n\nSign in to %s.\n\nURI: %s\nVersion: 1\nChain ID: %d\nNonce: %s\nIssued At: %s",
 		m.Domain,
 		m.Address,
+		m.Domain,
+		m.URI,
+		m.ChainID,
 		m.Nonce,
 		m.IssuedAt.UTC().Format(time.RFC3339),
 	)
@@ -49,6 +54,9 @@ func VerifySignature(message, hexSig, expectedAddress string) (bool, error) {
 	if len(sigBytes) != 65 {
 		return false, fmt.Errorf("invalid signature length %d", len(sigBytes))
 	}
+	if !common.IsHexAddress(expectedAddress) {
+		return false, fmt.Errorf("invalid expected address")
+	}
 
 	// Ethereum personal_sign prefixes the message.
 	prefixed := fmt.Sprintf("\x19Ethereum Signed Message:\n%d%s", len(message), message)
@@ -57,6 +65,9 @@ func VerifySignature(message, hexSig, expectedAddress string) (bool, error) {
 	// Adjust recovery id.
 	if sigBytes[64] >= 27 {
 		sigBytes[64] -= 27
+	}
+	if sigBytes[64] > 1 {
+		return false, fmt.Errorf("invalid signature recovery id")
 	}
 
 	pubKey, err := crypto.SigToPub(hash.Bytes(), sigBytes)
@@ -71,5 +82,8 @@ func VerifySignature(message, hexSig, expectedAddress string) (bool, error) {
 
 // NormalizeAddress returns the lowercase hex address with 0x prefix.
 func NormalizeAddress(address string) string {
+	if !common.IsHexAddress(address) {
+		return ""
+	}
 	return strings.ToLower(common.HexToAddress(address).Hex())
 }

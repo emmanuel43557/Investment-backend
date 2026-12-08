@@ -2,8 +2,8 @@
 CREATE TABLE sessions (
     id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id      UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    family_id    UUID NOT NULL,                        -- refresh token family; rotate on use, revoke on reuse
-    refresh_hash VARCHAR(64) NOT NULL UNIQUE,          -- SHA-256 of the opaque refresh token
+    family_id    UUID NOT NULL,
+    refresh_hash VARCHAR(64) NOT NULL UNIQUE,
     ip           INET,
     user_agent   TEXT,
     expires_at   TIMESTAMPTZ NOT NULL,
@@ -24,12 +24,42 @@ CREATE TABLE plans (
     created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- add plan_id to investments
-ALTER TABLE investments
-    ADD COLUMN plan_id UUID REFERENCES plans(id),
-    ADD COLUMN accrued_through TIMESTAMPTZ NOT NULL DEFAULT date_trunc('minute', NOW());
+-- user state used by account freeze and admin controls
+ALTER TABLE users
+    ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'frozen'));
 
-ALTER TABLE investments DROP COLUMN IF EXISTS last_synced_at;
+-- Investment accrual state is added by 002_accrued_through.sql.
+-- Only add the plan relationship here.
+ALTER TABLE investments
+    ADD COLUMN plan_id UUID REFERENCES plans(id);
+
+-- Double-entry ledger. The service verifies balanced postings within each transaction.
+CREATE TABLE accounts (
+    id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id      UUID REFERENCES users(id) ON DELETE CASCADE,
+    account_type VARCHAR(30) NOT NULL,
+    asset        VARCHAR(20) NOT NULL,
+    balance      NUMERIC(36, 18) NOT NULL DEFAULT 0,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (user_id, account_type, asset)
+);
+CREATE UNIQUE INDEX idx_accounts_system
+    ON accounts(account_type, asset) WHERE user_id IS NULL;
+
+CREATE TABLE ledger_entries (
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tx_id      UUID NOT NULL,
+    account_id UUID NOT NULL REFERENCES accounts(id),
+    amount     NUMERIC(36, 18) NOT NULL CHECK (amount <> 0),
+    idem_key   VARCHAR(100),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (tx_id, account_id),
+    UNIQUE (idem_key, account_id)
+);
+CREATE INDEX idx_ledger_entries_tx ON ledger_entries(tx_id);
+CREATE INDEX idx_ledger_entries_account_created
+    ON ledger_entries(account_id, created_at DESC);
 
 -- deposit_addresses: one address per user per asset/network
 CREATE TABLE deposit_addresses (
@@ -60,6 +90,17 @@ CREATE TABLE deposits (
 );
 CREATE INDEX idx_deposits_user ON deposits(user_id);
 
+-- Provider events are persisted before asynchronous processing and deduplicated.
+CREATE TABLE webhook_events (
+    id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    provider_event_id VARCHAR(200) NOT NULL UNIQUE,
+    event_type        VARCHAR(100) NOT NULL,
+    raw_body          JSONB NOT NULL,
+    received_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    processed_at      TIMESTAMPTZ,
+    processing_error  TEXT
+);
+
 -- notifications: in-app activity feed
 CREATE TABLE notifications (
     id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -81,14 +122,29 @@ CREATE TABLE idempotency_keys (
     PRIMARY KEY (key, user_id)
 );
 
+-- Transactional outbox for notifications and external side effects.
+CREATE TABLE outbox (
+    id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    topic        VARCHAR(100) NOT NULL,
+    payload      JSONB NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    processed_at TIMESTAMPTZ,
+    attempts     INT NOT NULL DEFAULT 0
+);
+CREATE INDEX idx_outbox_pending ON outbox(created_at) WHERE processed_at IS NULL;
+
 ---- create above / drop below ----
 
+DROP TABLE IF EXISTS outbox;
 DROP TABLE IF EXISTS idempotency_keys;
 DROP TABLE IF EXISTS notifications;
 DROP TABLE IF EXISTS deposits;
 DROP TABLE IF EXISTS deposit_addresses;
-ALTER TABLE investments DROP COLUMN IF EXISTS accrued_through;
+DROP TABLE IF EXISTS webhook_events;
+DROP TABLE IF EXISTS ledger_entries;
+DROP TABLE IF EXISTS accounts;
 ALTER TABLE investments DROP COLUMN IF EXISTS plan_id;
-ALTER TABLE investments ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE users DROP COLUMN IF EXISTS status;
 DROP TABLE IF EXISTS plans;
+DROP TABLE IF EXISTS session_refresh_tokens;
 DROP TABLE IF EXISTS sessions;

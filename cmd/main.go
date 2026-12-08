@@ -17,6 +17,7 @@ import (
 	"github.com/emmanuel43557/Investment-backend/internal/repository"
 	"github.com/emmanuel43557/Investment-backend/internal/server"
 	"github.com/emmanuel43557/Investment-backend/internal/service"
+	"github.com/redis/go-redis/v9"
 )
 
 func main() {
@@ -29,6 +30,23 @@ func main() {
 		log.Fatalf("failed to migrate database: %v", err)
 	}
 
+	if cfg.Redis.Addr == "" {
+		log.Fatal("INDEX_REDIS.ADDR is required")
+	}
+	rdb := redis.NewClient(&redis.Options{
+		Addr:     cfg.Redis.Addr,
+		Password: cfg.Redis.Password,
+		DB:       cfg.Redis.DB,
+	})
+	redisCtx, redisCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := rdb.Ping(redisCtx).Err(); err != nil {
+		redisCancel()
+		_ = rdb.Close()
+		log.Fatalf("failed to connect to Redis: %v", err)
+	}
+	redisCancel()
+	defer rdb.Close()
+
 	svr, err := server.NewServer(
 		cfg,
 		time.Duration(cfg.Server.ReadTimeout)*time.Second,
@@ -38,16 +56,49 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to create server: %v", err)
 	}
+	if err != nil {
+		log.Fatalf("failed to create server: %v", err)
+	}
 
 	store := action.NewStore()
 	repos := repository.NewRepositories(svr)
-	services, err := service.NewServices(svr, repos, store)
+	if cfg.Primary.Env == "local" {
+		planCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := repos.Plan.EnsureLocalTestPlans(planCtx)
+		cancel()
+		if err != nil {
+			log.Fatalf("failed to configure local test plan: %v", err)
+		}
+	}
+	services, err := service.NewServices(svr, repos, store, cfg, rdb)
 	if err != nil {
 		log.Fatalf("failed to create services: %v", err)
 	}
-	_ = handler.NewHandlers(svr, services)
+	if _, err := handler.NewHandlers(svr, services); err != nil {
+		log.Fatalf("failed to configure handlers: %v", err)
+	}
 
-	worker := action.NewWorker(store, services.Investment, nil, 5)
+	worker := action.NewWorker(store, services.Investment, func(
+		ctx context.Context,
+		minute time.Time,
+		changed []action.Position,
+	) {
+		userIDs := make([]string, 0, len(changed))
+		seen := make(map[string]struct{}, len(changed))
+		for _, position := range changed {
+			if _, exists := seen[position.UserID]; exists {
+				continue
+			}
+			seen[position.UserID] = struct{}{}
+			userIDs = append(userIDs, position.UserID)
+		}
+		events, err := services.Investment.BalanceEvents(ctx, userIDs, minute)
+		if err != nil {
+			log.Printf("[Worker] Build live balance events: %v", err)
+			return
+		}
+		services.StreamHub.BroadcastTick(events)
+	}, 5)
 
 	// workerDone signals that the worker goroutine has fully exited.
 	workerDone := make(chan struct{})

@@ -43,7 +43,7 @@ func TestAccrue_PaysWholeMinutes(t *testing.T) {
 	if !p.Earned.Equal(want) {
 		t.Errorf("earned = %s, want %s", p.Earned, want)
 	}
-	if !p.AccruedThrough.Equal(base.Add(3*time.Minute)) {
+	if !p.AccruedThrough.Equal(base.Add(3 * time.Minute)) {
 		t.Errorf("AccruedThrough = %v, want %v", p.AccruedThrough, base.Add(3*time.Minute))
 	}
 }
@@ -213,6 +213,42 @@ func TestWorker_SettlesMaturedAndRemoves(t *testing.T) {
 	}
 	if _, ok := store.Get("inv_001"); ok {
 		t.Error("matured position should be removed from store after settlement")
+	}
+}
+
+func TestWorker_OnTickRunsAfterMaturedSettlement(t *testing.T) {
+	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	position := newTestPosition("inv_001", "1000", "0.1", base, base.Add(time.Minute))
+	repo := &mockRepo{loaded: []Position{position}}
+	store := NewStore()
+	called := false
+	w := NewWorker(store, repo, func(
+		ctx context.Context,
+		minute time.Time,
+		changed []Position,
+	) {
+		called = true
+		if ctx == nil {
+			t.Error("tick context is nil")
+		}
+		if !minute.Equal(base.Add(2 * time.Minute)) {
+			t.Errorf("tick minute = %v, want %v", minute, base.Add(2*time.Minute))
+		}
+		if len(changed) != 1 || changed[0].ID != position.ID {
+			t.Errorf("changed positions = %v, want %s", changed, position.ID)
+		}
+		if _, exists := store.Get(position.ID); exists {
+			t.Error("matured position remained in store when balance event was built")
+		}
+	}, 5)
+
+	if err := w.seed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	w.tick(context.Background(), base.Add(2*time.Minute))
+
+	if !called {
+		t.Fatal("expected onTick callback after settlement")
 	}
 }
 

@@ -87,6 +87,11 @@ func (h *Hub) BroadcastTick(events map[string]BalanceEvent) {
 // ServeSSE handles a single SSE connection for the authenticated user.
 // snapshot is the current balance to send immediately on connect.
 func (h *Hub) ServeSSE(w http.ResponseWriter, r *http.Request, userID string, snapshot BalanceEvent) {
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Time{}); err != nil {
+		http.Error(w, "could not prepare streaming response", http.StatusInternalServerError)
+		return
+	}
+
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming not supported", http.StatusInternalServerError)

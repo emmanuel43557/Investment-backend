@@ -14,6 +14,9 @@ type Config struct {
 	Primary  Primary        `koanf:"primary" validate:"required"`
 	Server   ServerConfig   `koanf:"server" validate:"required"`
 	Database DatabaseConfig `koanf:"database" validate:"required"`
+	Auth     AuthConfig     `koanf:"auth"`
+	Redis    RedisConfig    `koanf:"redis"`
+	BTCPay   BTCPayConfig   `koanf:"btcpay"`
 }
 
 type Primary struct {
@@ -39,6 +42,26 @@ type DatabaseConfig struct {
 	MaxIdleConns    int    `koanf:"max_idle_conns" validate:"required"`
 	ConnMaxLifetime int    `koanf:"conn_max_lifetime" validate:"required"`
 	ConnMaxIdleTime int    `koanf:"conn_max_idle_time"`
+}
+
+type AuthConfig struct {
+	Domain    string `koanf:"domain"`
+	URI       string `koanf:"uri"`
+	ChainID   int    `koanf:"chain_id"`
+	JWTSecret string `koanf:"jwt_secret"`
+}
+
+type RedisConfig struct {
+	Addr     string `koanf:"addr"`
+	Password string `koanf:"password"`
+	DB       int    `koanf:"db"`
+}
+
+type BTCPayConfig struct {
+	BaseURL       string `koanf:"base_url"`
+	StoreID       string `koanf:"store_id"`
+	APIKey        string `koanf:"api_key"`
+	WebhookSecret string `koanf:"webhook_secret"`
 }
 
 func LoadConfig() (*Config, error) {

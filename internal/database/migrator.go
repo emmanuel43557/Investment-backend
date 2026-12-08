@@ -16,7 +16,6 @@ import (
 	tern "github.com/jackc/tern/v2/migrate"
 )
 
-
 //go:embed migrations
 var migrations embed.FS
 
@@ -33,7 +32,14 @@ func Migrate(ctx context.Context, cfg *config.Config) error {
 		cfg.Database.SSLMode,
 	)
 
-	conn, err := pgx.Connect(ctx, dsn)
+	connConfig, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return fmt.Errorf("parsing migration database config: %w", err)
+	}
+	if cfg.Primary.Env == "local" {
+		connConfig.DialFunc = dialIPv4
+	}
+	conn, err := pgx.ConnectConfig(ctx, connConfig)
 	if err != nil {
 		return err
 	}
@@ -55,8 +61,8 @@ func Migrate(ctx context.Context, cfg *config.Config) error {
 		return fmt.Errorf("retreiving current database migration version")
 	}
 	if from > int32(len(m.Migrations)) {
-		log.Writer().Write([]byte(fmt.Sprintf("database schema is newer than this binary; skipping migrations. Current version: %d, Binary version: %d\n", 
-		from, len(m.Migrations))))
+		log.Writer().Write([]byte(fmt.Sprintf("database schema is newer than this binary; skipping migrations. Current version: %d, Binary version: %d\n",
+			from, len(m.Migrations))))
 		return nil
 	}
 	if err := m.Migrate(ctx); err != nil {

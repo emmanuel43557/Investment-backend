@@ -16,19 +16,22 @@ const (
 )
 
 type Claims struct {
-	UserID  string `json:"uid"`
-	Address string `json:"addr"`
+	UserID    string `json:"uid"`
+	Address   string `json:"addr"`
+	SessionID string `json:"sid"`
 	jwt.RegisteredClaims
 }
 
 // IssueAccessToken signs a short-lived JWT.
-func IssueAccessToken(userID, address, secret string) (string, error) {
+func IssueAccessToken(userID, address, sessionID, secret string) (string, error) {
 	claims := Claims{
-		UserID:  userID,
-		Address: address,
+		UserID:    userID,
+		Address:   address,
+		SessionID: sessionID,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(AccessTokenTTL)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			Subject:   userID,
 		},
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
@@ -42,7 +45,7 @@ func IssueAccessToken(userID, address, secret string) (string, error) {
 // ParseAccessToken validates and parses a JWT, returning its claims.
 func ParseAccessToken(tokenStr, secret string) (*Claims, error) {
 	token, err := jwt.ParseWithClaims(tokenStr, &Claims{}, func(t *jwt.Token) (any, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+		if t.Method.Alg() != jwt.SigningMethodHS256.Alg() {
 			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
 		}
 		return []byte(secret), nil

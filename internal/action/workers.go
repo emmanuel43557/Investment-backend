@@ -15,7 +15,7 @@ type Repo interface {
 
 // OnTickFunc is called after every minute tick with the positions that changed.
 // Use it to push live balance updates to connected clients (e.g. SSE, WebSocket).
-type OnTickFunc func(minute time.Time, changed []Position)
+type OnTickFunc func(ctx context.Context, minute time.Time, changed []Position)
 
 // Worker runs the accrual loop.
 type Worker struct {
@@ -82,11 +82,6 @@ func (w *Worker) seed(ctx context.Context) error {
 func (w *Worker) tick(ctx context.Context, minute time.Time) {
 	changed, matured := w.store.AccrueAll(minute)
 
-	// Push live updates to connected clients.
-	if w.onTick != nil && len(changed) > 0 {
-		w.onTick(minute, changed)
-	}
-
 	// Settle matured investments — final accrual, status update, ledger credit.
 	for _, p := range matured {
 		if err := w.repo.SettleMatured(ctx, p.ID); err != nil {
@@ -96,6 +91,11 @@ func (w *Worker) tick(ctx context.Context, minute time.Time) {
 		}
 		w.store.Remove(p.ID)
 		log.Printf("[Worker] Settled investment %s for user %s.", p.ID, p.UserID)
+	}
+
+	// Publish after settlement so connected clients see the current available balance.
+	if w.onTick != nil && len(changed) > 0 {
+		w.onTick(ctx, minute, changed)
 	}
 
 	// Periodic flush — correctness does not depend on this.

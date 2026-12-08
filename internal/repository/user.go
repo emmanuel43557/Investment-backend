@@ -71,3 +71,31 @@ func (r *UserRepository) Balance(ctx context.Context, userID string) (string, er
 	}
 	return bal, nil
 }
+
+func (r *UserRepository) Balances(ctx context.Context, userIDs []string) (map[string]string, error) {
+	balances := make(map[string]string, len(userIDs))
+	if len(userIDs) == 0 {
+		return balances, nil
+	}
+
+	rows, err := r.db.Query(ctx, `
+SELECT u.id::text, u.total_balance::text
+FROM unnest($1::text[]) AS requested(user_id)
+JOIN users u ON u.id = requested.user_id::uuid`, userIDs)
+	if err != nil {
+		return nil, fmt.Errorf("get user balances: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var userID, balance string
+		if err := rows.Scan(&userID, &balance); err != nil {
+			return nil, fmt.Errorf("scan user balance: %w", err)
+		}
+		balances[userID] = balance
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate user balances: %w", err)
+	}
+	return balances, nil
+}

@@ -46,7 +46,11 @@ func (mt *multiTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data p
 	}
 }
 
-const DatabasePingTimeout = 10
+const DatabasePingTimeout = 30
+
+func dialIPv4(ctx context.Context, _ string, addr string) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, "tcp4", addr)
+}
 
 func Connect(cfg *config.Config) (*Database, error) {
 	hostPort := net.JoinHostPort(cfg.Database.Host, strconv.Itoa(cfg.Database.Port))
@@ -65,11 +69,12 @@ func Connect(cfg *config.Config) (*Database, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse pgx pool config: %w", err)
 	}
+	if cfg.Primary.Env == "local" {
+		pgxPoolConfig.ConnConfig.DialFunc = dialIPv4
+	}
 
 	pgxPoolConfig.ConnConfig.DefaultQueryExecMode =
 		pgx.QueryExecModeSimpleProtocol
-
-
 
 	pool, err := pgxpool.NewWithConfig(context.Background(), pgxPoolConfig)
 	if err != nil {
@@ -83,6 +88,7 @@ func Connect(cfg *config.Config) (*Database, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), DatabasePingTimeout*time.Second)
 	defer cancel()
 	if err = pool.Ping(ctx); err != nil {
+		pool.Close()
 		return nil, fmt.Errorf("failed to ping database: %w", err)
 	}
 
