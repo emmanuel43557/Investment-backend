@@ -98,7 +98,7 @@ func newCSRFMiddleware(next http.Handler, allowedOrigins []string, cookieSecure 
 		Path:     "/",
 		HttpOnly: true,
 		Secure:   cookieSecure,
-		SameSite: http.SameSiteLaxMode,
+		SameSite: cookieSameSite(cookieSecure),
 	})
 	originValidator, err := nosurf.StaticOrigins(allowedOrigins...)
 	if err != nil {
@@ -557,16 +557,24 @@ type sessionResponse struct {
 }
 
 func (h *Handlers) setAuthCookies(w http.ResponseWriter, result *service.AuthResult) {
+	sameSite := cookieSameSite(h.services.CookieSecure)
 	http.SetCookie(w, &http.Cookie{
 		Name: "access_token", Value: result.AccessToken, Path: "/", HttpOnly: true,
-		Secure: h.services.CookieSecure, SameSite: http.SameSiteLaxMode,
+		Secure: h.services.CookieSecure, SameSite: sameSite,
 		MaxAge: int(auth.AccessTokenTTL.Seconds()),
 	})
 	http.SetCookie(w, &http.Cookie{
 		Name: "refresh_token", Value: result.RefreshToken, Path: "/v1/auth", HttpOnly: true,
-		Secure: h.services.CookieSecure, SameSite: http.SameSiteLaxMode,
+		Secure: h.services.CookieSecure, SameSite: sameSite,
 		MaxAge: int(auth.RefreshTokenTTL.Seconds()),
 	})
+}
+
+func cookieSameSite(secure bool) http.SameSite {
+	if secure {
+		return http.SameSiteNoneMode
+	}
+	return http.SameSiteLaxMode
 }
 
 func clearAuthCookies(w http.ResponseWriter, secure bool) {
@@ -577,7 +585,7 @@ func clearAuthCookies(w http.ResponseWriter, secure bool) {
 		cookie.Value = ""
 		cookie.HttpOnly = true
 		cookie.Secure = secure
-		cookie.SameSite = http.SameSiteLaxMode
+		cookie.SameSite = cookieSameSite(secure)
 		cookie.MaxAge = -1
 		cookie.Expires = time.Unix(1, 0)
 		http.SetCookie(w, &cookie)
