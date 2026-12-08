@@ -17,8 +17,13 @@ func TestLoadConfigAllowsMissingConnMaxIdleTime(t *testing.T) {
 	t.Setenv("INDEX_DATABASE.MAX_OPEN_CONNS", "10")
 	t.Setenv("INDEX_DATABASE.MAX_IDLE_CONNS", "5")
 	t.Setenv("INDEX_DATABASE.CONN_MAX_LIFETIME", "300")
+	t.Setenv("INDEX_REDIS.TLS", "true")
 
-	if _, err := LoadConfig(); err != nil {
+	cfg, err := LoadConfig()
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !cfg.Redis.TLS {
+		t.Fatal("expected Redis TLS to be enabled")
 	}
 }
