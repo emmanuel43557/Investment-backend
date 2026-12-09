@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -100,8 +101,9 @@ func (c *BTCPayClient) CreateDepositAddress(ctx context.Context, userID, asset, 
 		return "", "", "", fmt.Errorf("btcpay invoice request: %w", err)
 	}
 	if resp.StatusCode >= 300 {
+		err := btcpayResponseError(resp, "create invoice")
 		resp.Body.Close()
-		return "", "", "", fmt.Errorf("btcpay returned status %d", resp.StatusCode)
+		return "", "", "", err
 	}
 
 	var invoice btcpayInvoiceResp
@@ -126,7 +128,7 @@ func (c *BTCPayClient) CreateDepositAddress(ctx context.Context, userID, asset, 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return "", "", "", fmt.Errorf("btcpay payment-method request returned status %d", resp.StatusCode)
+		return "", "", "", btcpayResponseError(resp, "get invoice payment methods")
 	}
 
 	var paymentMethods []btcpayPaymentMethod
@@ -146,6 +148,45 @@ func (c *BTCPayClient) CreateDepositAddress(ctx context.Context, userID, asset, 
 		availableMethods = append(availableMethods, "none")
 	}
 	return "", "", "", fmt.Errorf("btcpay invoice %s has no complete destination for payment method %s; available methods: %s", invoice.ID, method, strings.Join(availableMethods, ", "))
+}
+
+func btcpayResponseError(resp *http.Response, operation string) error {
+	var providerError struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return fmt.Errorf("btcpay %s failed with HTTP %d (could not read provider error: %v)", operation, resp.StatusCode, err)
+	}
+	if err := json.Unmarshal(body, &providerError); err != nil {
+		return fmt.Errorf("btcpay %s failed with HTTP %d (provider error response was not valid JSON)", operation, resp.StatusCode)
+	}
+
+	details := make([]string, 0, 2)
+	if providerError.Code != "" {
+		details = append(details, "code="+safeLogValue(providerError.Code))
+	}
+	if providerError.Message != "" {
+		details = append(details, "message="+safeLogValue(providerError.Message))
+	}
+	if len(details) == 0 {
+		return fmt.Errorf("btcpay %s failed with HTTP %d (provider returned no error details)", operation, resp.StatusCode)
+	}
+	return fmt.Errorf("btcpay %s failed with HTTP %d (%s)", operation, resp.StatusCode, strings.Join(details, ", "))
+}
+
+func safeLogValue(value string) string {
+	value = strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 {
+			return ' '
+		}
+		return r
+	}, value)
+	if len(value) > 300 {
+		return value[:300] + "..."
+	}
+	return value
 }
 
 type BTCPayWebhookEvent struct {

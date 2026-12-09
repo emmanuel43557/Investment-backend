@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/emmanuel43557/Investment-backend/internal/action"
@@ -64,6 +65,13 @@ func NewServices(
 			cfg.BTCPay.StoreID,
 			cfg.BTCPay.APIKey,
 			cfg.Primary.Env,
+		)
+	} else {
+		log.Printf(
+			"[BTCPay] deposit provider disabled: base_url_set=%t store_id_set=%t api_key_set=%t",
+			cfg.BTCPay.BaseURL != "",
+			cfg.BTCPay.StoreID != "",
+			cfg.BTCPay.APIKey != "",
 		)
 	}
 	depositService, err := NewDepositService(repos.Deposit, provider)

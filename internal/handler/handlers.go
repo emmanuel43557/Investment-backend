@@ -436,7 +436,13 @@ func (h *Handlers) createDepositAddress(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusBadRequest, "invalid_deposit_amount", "deposit amount must be positive and have at most 18 decimal places")
 			return
 		}
-		log.Printf("[Deposits] create address for %s/%s failed: %v", request.Asset, request.Network, err)
+		log.Printf(
+			"[Deposits] create address failed: environment=%s asset=%s network=%s error=%v",
+			h.services.Environment,
+			request.Asset,
+			request.Network,
+			err,
+		)
 		writeError(w, http.StatusServiceUnavailable, "deposit_provider_unavailable", "could not create deposit address")
 		return
 	}

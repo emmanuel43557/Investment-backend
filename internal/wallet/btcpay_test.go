@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -107,6 +108,30 @@ func TestBTCPayClientRejectsUnsupportedPaymentMethod(t *testing.T) {
 	client := NewBTCPayClient("http://example.invalid", "store-id", "api-key", "production")
 	if _, _, _, err := client.CreateDepositAddress(context.Background(), "user-id", "USDT", "bitcoin", "25"); err == nil {
 		t.Fatal("expected unsupported asset/network error")
+	}
+}
+
+func TestBTCPayClientIncludesProviderErrorDetails(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"code":"unauthorized","message":"API key lacks invoice permission","token":"must-not-be-logged"}`))
+	}))
+	defer server.Close()
+
+	client := NewBTCPayClient(server.URL, "store-id", "api-key", "production")
+	_, _, _, err := client.CreateDepositAddress(
+		context.Background(), "user-id", "BTC", "bitcoin", "25",
+	)
+	if err == nil {
+		t.Fatal("expected BTCPay authorization failure")
+	}
+	if !strings.Contains(err.Error(), "HTTP 401") ||
+		!strings.Contains(err.Error(), "code=unauthorized") ||
+		!strings.Contains(err.Error(), "API key lacks invoice permission") {
+		t.Fatalf("error does not include provider diagnostics: %v", err)
+	}
+	if strings.Contains(err.Error(), "must-not-be-logged") {
+		t.Fatalf("error included an unapproved provider response field: %v", err)
 	}
 }
 
